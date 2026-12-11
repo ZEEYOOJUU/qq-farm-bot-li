@@ -322,3 +322,38 @@ test('定位 ref：渠道不匹配或早于扫码时间时返回空串', () => {
     const stale = [{ id: '1', scanProduct: 'pcmgr', updatedAt: 1796990000, displayName: '', openidMasked: '', status: 'alive' }];
     assert.equal(external.resolveExternalAccountRef(stale, new Set(), 'pcmgr', since), '');
 });
+
+test('确认授权：带会话 Cookie 调用 /qr/{sid}/confirm', async () => {
+    const external = loadExternalCode(FULL_SOURCE);
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{"code":0,"msg":"success"}' };
+    });
+    try {
+        await external.confirmExternalQrSession('sid-1');
+        const call = fetchStub.calls[fetchStub.calls.length - 1];
+        assert.equal(call.url, 'http://127.0.0.1:3010/qr/sid-1/confirm');
+        assert.equal(call.init.method, 'POST');
+        assert.equal(call.init.headers.Cookie, 'yyb_session=abc');
+    } finally {
+        fetchStub.restore();
+    }
+});
+
+test('确认授权：上游拒绝时抛出原因', async () => {
+    const external = loadExternalCode(FULL_SOURCE);
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        return {
+            ok: false,
+            status: 409,
+            headers: new Headers(),
+            text: async () => '{"code":409,"msg":"buffer not ready: QR session is not authorized yet"}',
+        };
+    });
+    try {
+        await assert.rejects(() => external.confirmExternalQrSession('sid-1'), /buffer not ready/);
+    } finally {
+        fetchStub.restore();
+    }
+});

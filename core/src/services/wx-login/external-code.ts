@@ -16,6 +16,7 @@ export {};
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const REQUEST_TIMEOUT_MS = 60_000;
 const POLL_TIMEOUT_MS = 40_000;
+const CONFIRM_TIMEOUT_MS = 90_000;
 const DEFAULT_PRODUCT = 'pcmgr';
 
 const store = require('../../models/store');
@@ -162,6 +163,30 @@ async function pollExternalQrSession(sessionId: string): Promise<'waiting' | 'sc
     throw new Error(`外部扫码状态无法识别：${status || '空'}`);
 }
 
+/**
+ * 确认授权并让外部服务建号。
+ *
+ * 控制台扫码在 poll 到 authorized 之后还要调一次 `/qr/{sid}/confirm` 才会真正
+ * 建号（PrepareSession + ManualAuth），只轮询不确认的话账号表不会有任何变化。
+ */
+async function confirmExternalQrSession(sessionId: string): Promise<void> {
+    const source = getSource();
+    if (!source) throw new Error('未配置外部取码服务地址');
+    const cookie = await ensureSession(source);
+    const response = await fetch(`${source.baseUrl}/qr/${encodeURIComponent(sessionId)}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: '{}',
+        signal: AbortSignal.timeout(CONFIRM_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        let reason = text.slice(0, 200);
+        try { reason = String(JSON.parse(text)?.msg || reason); } catch { /* 保留原文 */ }
+        throw new Error(`外部扫码确认失败（HTTP ${response.status}）：${reason || '未知错误'}`);
+    }
+}
+
 /** 读取外部服务账号列表（需要集成令牌；只返回编队主账号）。 */
 async function listExternalAccounts(): Promise<ExternalAccount[]> {
     const source = getSource();
@@ -232,6 +257,7 @@ module.exports = {
     hasExternalCodeSource,
     createExternalQrSession,
     pollExternalQrSession,
+    confirmExternalQrSession,
     listExternalAccounts,
     resolveExternalAccountRef,
     fetchExternalGameCode,

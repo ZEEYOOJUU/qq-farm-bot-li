@@ -61,7 +61,9 @@ async function confirm(task: Task): Promise<void> {
         const source = externalCode.getSource();
         const product = source?.product || externalCode.DEFAULT_PRODUCT;
         const snapshot = task.accountSnapshot || new Set<string>();
-        // 外部服务授权后建号还要跑一次 ManualAuth，账号落库有延迟：轮询几次再判定失败。
+        // 控制台扫码在 authorized 之后必须再确认一次才会真正建号（PrepareSession + ManualAuth）。
+        await externalCode.confirmExternalQrSession(task.externalSessionId);
+        // 建号落库可能有延迟：轮询几次再判定失败。
         let ref = '';
         let accounts: any[] = [];
         for (let attempt = 0; attempt < 6 && !ref; attempt++) {
