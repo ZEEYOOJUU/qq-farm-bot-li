@@ -1549,7 +1549,7 @@ const localLoginSettings = ref({
   qqQrLogin: false,
   napCatEndpoint: '',
   napCatSignature: '',
-  wxCodeSource: { baseUrl: '', token: '' },
+  wxCodeSource: { baseUrl: '', token: '', product: '', integrationToken: '' },
 })
 const devicePresets = ref<any[]>([])
 const selectedPresetId = ref('')
@@ -1587,6 +1587,8 @@ function normalizeLoginSettings(source: any) {
     wxCodeSource: {
       baseUrl: typeof source?.wxCodeSource?.baseUrl === 'string' ? source.wxCodeSource.baseUrl.trim() : '',
       token: typeof source?.wxCodeSource?.token === 'string' ? source.wxCodeSource.token.trim() : '',
+      product: typeof source?.wxCodeSource?.product === 'string' ? source.wxCodeSource.product.trim() : '',
+      integrationToken: typeof source?.wxCodeSource?.integrationToken === 'string' ? source.wxCodeSource.integrationToken.trim() : '',
     },
   }
 }
@@ -2773,8 +2775,18 @@ onBeforeUnmount(() => {
               label="外部取码服务协议令牌"
               placeholder="YYB-Go-Enhanced 的 YYB_PROTOCOL_TOKEN"
             />
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.product"
+              label="扫码渠道（可选）"
+              placeholder="默认 pcmgr，可选 gameassist / ldplayer"
+            />
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.integrationToken"
+              label="外部取码服务集成令牌"
+              placeholder="YYB-Go-Enhanced 的 YYB_INTEGRATION_TOKEN，扫码后定位账号用"
+            />
             <p class="text-xs opacity-60">
-              配置后，绑定了「外部取码账号 ref」的微信账号掉线时会从这里自动换 Code。
+              配置后，绑定了「外部取码账号 ref」的微信账号掉线时会从这里自动换 Code；面板扫码登录也改走这个服务。
             </p>
           </div>
 

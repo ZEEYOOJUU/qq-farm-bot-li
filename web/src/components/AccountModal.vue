@@ -113,8 +113,8 @@ async function addQrAccount(platform: 'wx' | 'qq', code: string, nickname: strin
     wxPendingCode = code
     wxPendingCodeSaved = codeSaved
     // 部分环境不回传 refreshtoken，但 loginBuffer 仍是长效凭证，
-    // 不能因为缺刷新令牌就把整套续期凭据丢掉。
-    if (credential && (credential.refreshtoken || credential.loginBuffer || credential.expires_at))
+    // 不能因为缺刷新令牌就把整套续期凭据丢掉；外部取码源只给 yybRef。
+    if (credential && (credential.refreshtoken || credential.loginBuffer || credential.expires_at || credential.yybRef))
       wxPendingCredential = credential
   }
   else {
@@ -178,6 +178,7 @@ async function submitPendingQrAccount(platform: 'wx' | 'qq') {
           expires_in: credential.expires_in,
           expires_at: credential.expires_at,
           wxCredentialRefreshedAt: Number(credential.wxCredentialRefreshedAt) || Date.now(),
+          ...(credential.yybRef ? { yybRef: credential.yybRef } : {}),
         }
       : {}),
   }

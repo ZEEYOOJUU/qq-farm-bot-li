@@ -50,7 +50,7 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     qqQrLogin: true,
     napCatEndpoint: '',
     napCatSignature: '',
-    wxCodeSource: { baseUrl: '', token: '' },
+    wxCodeSource: { baseUrl: '', token: '', product: '', integrationToken: '' },
 };
 
 const DEFAULT_QQ_BOT_PUSH: QqBotPushConfig = defaultQqBotPushConfig();
@@ -707,6 +707,8 @@ function loadGlobalConfig(): void {
                     wxCodeSource: {
                         baseUrl: typeof srcWxSource.baseUrl === 'string' ? srcWxSource.baseUrl.trim() : '',
                         token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : '',
+                        product: typeof srcWxSource.product === 'string' ? srcWxSource.product.trim() : '',
+                        integrationToken: typeof srcWxSource.integrationToken === 'string' ? srcWxSource.integrationToken.trim() : '',
                     },
                 };
             }

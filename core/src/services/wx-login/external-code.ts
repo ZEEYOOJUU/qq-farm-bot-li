@@ -7,24 +7,150 @@ export {};
  * （电脑管家 / 手游助手 / QQ 浏览器 / 雷电）拿授权，再由它的 `/wxapp/getCode`
  * 换出小游戏 `wx.login` Code，本仓库只消费这个 Code。
  *
- * 账号通过 `yybRef` 绑定外部服务的账号 ref（数字 ID 或 OpenID）；
- * 服务地址与协议令牌放在登录设置 `wxCodeSource`。
+ * 两条链路都走这里：
+ *   1. 面板扫码：外部服务的协议级二维码会话（`/wx/qrcodeauth`），授权后按账号列表定位 ref；
+ *   2. 掉线换码：账号已绑定 `yybRef` 时直接 `/wxapp/getCode`。
+ *
+ * 服务地址、协议令牌、渠道与集成令牌都在登录设置 `wxCodeSource`。
  */
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const REQUEST_TIMEOUT_MS = 60_000;
+const POLL_TIMEOUT_MS = 40_000;
+const DEFAULT_PRODUCT = 'pcmgr';
 
 const store = require('../../models/store');
 
-function getSource(): { baseUrl: string; token: string } | null {
+interface ExternalSource {
+    baseUrl: string;
+    token: string;
+    product: string;
+    integrationToken: string;
+}
+
+export interface ExternalAccount {
+    id: string;
+    scanProduct: string;
+    updatedAt: number;
+    displayName: string;
+    openidMasked: string;
+    status: string;
+}
+
+function getSource(): ExternalSource | null {
     const settings = typeof store.getLoginSettings === 'function' ? store.getLoginSettings() : null;
     const baseUrl = String(settings?.wxCodeSource?.baseUrl || '').trim().replace(/\/+$/, '');
     if (!baseUrl) return null;
-    return { baseUrl, token: String(settings?.wxCodeSource?.token || '').trim() };
+    return {
+        baseUrl,
+        token: String(settings?.wxCodeSource?.token || '').trim(),
+        product: String(settings?.wxCodeSource?.product || '').trim() || DEFAULT_PRODUCT,
+        integrationToken: String(settings?.wxCodeSource?.integrationToken || '').trim(),
+    };
 }
 
 /** 账号是否绑定了可用的外部取码源。 */
 function hasExternalCodeSource(account: any): boolean {
     return !!getSource() && !!String(account?.yybRef || '').trim();
+}
+
+function protocolHeaders(source: ExternalSource): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (source.token) headers.Authorization = `Bearer ${source.token}`;
+    return headers;
+}
+
+async function requestJson(url: string, init: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+} = {}): Promise<any> {
+    const response = await fetch(url, {
+        method: init.method || 'GET',
+        headers: init.headers,
+        body: init.body,
+        signal: AbortSignal.timeout(init.timeoutMs || REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`外部取码服务返回 HTTP ${response.status}`);
+    return response.json();
+}
+
+/** 创建外部扫码会话，返回会话 id 与二维码图片。 */
+async function createExternalQrSession(): Promise<{ sessionId: string; qr: Buffer }> {
+    const source = getSource();
+    if (!source) throw new Error('未配置外部取码服务地址');
+    const payload = await requestJson(`${source.baseUrl}/wx/qrcodeauth?as_base64=true`, {
+        method: 'POST',
+        headers: protocolHeaders(source),
+        body: JSON.stringify({ product: source.product }),
+    });
+    const data = payload?.data || {};
+    const sessionId = String(data.session_id || '').trim();
+    if (!sessionId) throw new Error('外部取码服务未返回 session_id');
+    const image = String(data.image_base64 || '');
+    const base64 = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
+    if (!base64) throw new Error('外部取码服务未返回二维码');
+    return { sessionId, qr: Buffer.from(base64, 'base64') };
+}
+
+/** 轮询外部扫码状态（长轮询），映射成本仓库的 ScanStatus。 */
+async function pollExternalQrSession(sessionId: string): Promise<'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired'> {
+    const source = getSource();
+    if (!source) throw new Error('未配置外部取码服务地址');
+    const payload = await requestJson(`${source.baseUrl}/wx/qrcodeauth/${encodeURIComponent(sessionId)}/poll`, {
+        headers: protocolHeaders(source),
+        timeoutMs: POLL_TIMEOUT_MS,
+    });
+    const status = String(payload?.data?.status || '').trim();
+    if (status === 'pending') return 'waiting';
+    if (status === 'scanned') return 'scanned';
+    if (status === 'authorized') return 'authorized';
+    if (status === 'expired') return 'expired';
+    if (status === 'cancelled') return 'cancelled';
+    throw new Error(`外部扫码状态无法识别：${status || '空'}`);
+}
+
+/** 读取外部服务账号列表（需要集成令牌；只返回编队主账号）。 */
+async function listExternalAccounts(): Promise<ExternalAccount[]> {
+    const source = getSource();
+    if (!source) throw new Error('未配置外部取码服务地址');
+    if (!source.integrationToken) throw new Error('未配置外部取码服务的集成令牌，无法定位扫码账号');
+    const payload = await requestJson(`${source.baseUrl}/integration/accounts`, {
+        headers: { Authorization: `Bearer ${source.integrationToken}` },
+    });
+    const items = Array.isArray(payload?.data?.items) ? payload.data.items : [];
+    return items
+        .map((item: any): ExternalAccount => ({
+            id: String(item?.id ?? ''),
+            scanProduct: String(item?.scan_product || ''),
+            updatedAt: Number(item?.updated_at) || 0,
+            displayName: String(item?.display_name || ''),
+            openidMasked: String(item?.openid_masked || ''),
+            status: String(item?.status || ''),
+        }))
+        .filter((item: ExternalAccount) => !!item.id);
+}
+
+/**
+ * 授权完成后定位刚扫码的账号 ref。
+ *
+ * 新微信会新增 id；同一微信重复扫码只更新原账号的 updated_at，两种都要覆盖：
+ * 优先取「扫码开始后更新过、且此前不存在」的账号，否则退回「扫码开始后更新过」的账号，
+ * 同一批里取 updated_at 最新的那个。
+ */
+function resolveExternalAccountRef(
+    accounts: ExternalAccount[],
+    before: Set<string>,
+    product: string,
+    sinceMs: number,
+): string {
+    const sinceSeconds = Math.floor(sinceMs / 1000) - 5;
+    const candidates = accounts.filter(account => account.scanProduct === product && account.updatedAt >= sinceSeconds);
+    const fresh = candidates.filter(account => !before.has(account.id));
+    const pool = fresh.length ? fresh : candidates;
+    if (!pool.length) return '';
+    const sorted = [...pool].sort((a, b) => b.updatedAt - a.updatedAt);
+    return sorted[0].id;
 }
 
 /** 向外部服务要一个全新的小游戏登录 Code。失败一律抛错，由调用方决定是否回退。 */
@@ -34,17 +160,11 @@ async function fetchExternalGameCode(account: any): Promise<string> {
     if (!source) throw new Error('未配置外部取码服务地址');
     if (!ref) throw new Error('账号未绑定外部取码服务的账号 ref');
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (source.token) headers.Authorization = `Bearer ${source.token}`;
-    const response = await fetch(`${source.baseUrl}/wxapp/getCode`, {
+    const payload = await requestJson(`${source.baseUrl}/wxapp/getCode`, {
         method: 'POST',
-        headers,
+        headers: protocolHeaders(source),
         body: JSON.stringify({ ref, app_id: TARGET_APP_ID }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`外部取码服务返回 HTTP ${response.status}`);
-
-    const payload: any = await response.json();
     const code = String(payload?.data?.result?.code || '').trim();
     if (!code) {
         const reason = String(payload?.data?.result?.errMsg || payload?.msg || '外部取码服务未返回 code');
@@ -55,7 +175,12 @@ async function fetchExternalGameCode(account: any): Promise<string> {
 
 module.exports = {
     TARGET_APP_ID,
+    DEFAULT_PRODUCT,
     getSource,
     hasExternalCodeSource,
+    createExternalQrSession,
+    pollExternalQrSession,
+    listExternalAccounts,
+    resolveExternalAccountRef,
     fetchExternalGameCode,
 };
