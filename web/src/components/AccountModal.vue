@@ -66,6 +66,7 @@ const form = reactive({
   name: '',
   code: '',
   platform: 'qq' as 'qq' | 'wx',
+  yybRef: '',
 })
 
 // 添加账号
@@ -261,6 +262,8 @@ async function submitManual() {
     platform: props.editData ? (props.editData.platform || 'qq') : form.platform,
     loginType: 'manual',
   }
+  // 外部取码账号 ref 只对微信账号有意义；传空串即清空绑定。
+  if (payload.platform === 'wx') payload.yybRef = form.yybRef.trim()
 
   await addAccount(payload, !!props.editData)
 }
@@ -645,11 +648,13 @@ watch(() => props.show, (newVal) => {
       form.name = props.editData.name || ''
       form.code = props.editData.code || ''
       form.platform = props.editData.platform || 'qq'
+      form.yybRef = props.editData.yybRef || ''
     }
     else {
       form.name = ''
       form.code = ''
       form.platform = 'qq'
+      form.yybRef = ''
     }
   }
 })
@@ -746,6 +751,14 @@ onBeforeUnmount(() => {
               </NRadio>
             </div>
           </NRadioGroup>
+
+          <BaseInput
+            v-if="(editData ? (editData.platform || 'qq') : form.platform) === 'wx'"
+            v-model="form.yybRef"
+            label="外部取码账号 ref（可选）"
+            placeholder="YYB-Go-Enhanced 里的账号 ID 或 OpenID，填后掉线自动换 Code"
+            class="farm-input"
+          />
 
           <div class="flex justify-end gap-2 pt-4">
             <BaseButton variant="outline" @click="close">

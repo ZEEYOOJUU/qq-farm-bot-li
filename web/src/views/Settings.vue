@@ -1549,6 +1549,7 @@ const localLoginSettings = ref({
   qqQrLogin: false,
   napCatEndpoint: '',
   napCatSignature: '',
+  wxCodeSource: { baseUrl: '', token: '' },
 })
 const devicePresets = ref<any[]>([])
 const selectedPresetId = ref('')
@@ -1583,6 +1584,10 @@ function normalizeLoginSettings(source: any) {
     qqQrLogin: typeof source?.qqQrLogin === 'boolean' ? source.qqQrLogin : false,
     napCatEndpoint: typeof source?.napCatEndpoint === 'string' ? source.napCatEndpoint.trim() : '',
     napCatSignature: typeof source?.napCatSignature === 'string' ? source.napCatSignature.trim() : '',
+    wxCodeSource: {
+      baseUrl: typeof source?.wxCodeSource?.baseUrl === 'string' ? source.wxCodeSource.baseUrl.trim() : '',
+      token: typeof source?.wxCodeSource?.token === 'string' ? source.wxCodeSource.token.trim() : '',
+    },
   }
 }
 
@@ -2755,6 +2760,22 @@ onBeforeUnmount(() => {
             <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
               <BaseSwitch v-model="localLoginSettings.qqQrLogin" label="QQ扫码登录" />
             </div>
+          </div>
+
+          <div class="mt-3 space-y-2">
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.baseUrl"
+              label="外部取码服务地址（微信）"
+              placeholder="例如 http://192.168.2.3:3010"
+            />
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.token"
+              label="外部取码服务协议令牌"
+              placeholder="YYB-Go-Enhanced 的 YYB_PROTOCOL_TOKEN"
+            />
+            <p class="text-xs opacity-60">
+              配置后，绑定了「外部取码账号 ref」的微信账号掉线时会从这里自动换 Code。
+            </p>
           </div>
 
           <div class="mt-3 flex justify-end border-t pt-3 dark:border-gray-700">
