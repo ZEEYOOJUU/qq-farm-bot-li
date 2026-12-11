@@ -107,11 +107,16 @@ function setSmtp(cfg: Partial<SmtpConfig> | undefined): SmtpConfig {
 
 function normalizeLoginSettings(input: unknown): LoginSettings {
     const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
+    const srcWxSource: Record<string, any> = (src.wxCodeSource && typeof src.wxCodeSource === 'object') ? src.wxCodeSource : {};
     return {
         wechatQrLogin: typeof src.wechatQrLogin === 'boolean' ? src.wechatQrLogin : DEFAULT_LOGIN_SETTINGS.wechatQrLogin,
         qqQrLogin: typeof src.qqQrLogin === 'boolean' ? src.qqQrLogin : DEFAULT_LOGIN_SETTINGS.qqQrLogin,
         napCatEndpoint: typeof src.napCatEndpoint === 'string' ? src.napCatEndpoint.trim() : DEFAULT_LOGIN_SETTINGS.napCatEndpoint,
         napCatSignature: typeof src.napCatSignature === 'string' ? src.napCatSignature.trim() : DEFAULT_LOGIN_SETTINGS.napCatSignature,
+        wxCodeSource: {
+            baseUrl: typeof srcWxSource.baseUrl === 'string' ? srcWxSource.baseUrl.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.baseUrl,
+            token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.token,
+        },
     };
 }
 

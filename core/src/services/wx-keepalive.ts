@@ -26,6 +26,7 @@ const { refreshAccountCredential, renewOAuthToken, ensureFreshGameCode, hasWxCre
 const { tryRefreshQqGameCode, isQqCodeRefreshConfigured } = require('./qq-credential');
 const { inspectAccountCodeHealth } = require('./code-watch');
 const { classifyProtocolError, computeRefreshBackoff, REFRESH_BACKOFF_MS } = require('./wx-login/recovery-policy');
+const { hasExternalCodeSource } = require('./wx-login/external-code');
 // 掉线重登是唯一的「账号不在跑但会自己回来」的窗口，面板要显示倒计时，
 // 所以等待期必须写进账号状态账本，而不是只在内部定时器里。
 const { setAccountRuntimeState, getAccountRuntimeState } = require('./account-runtime-state');
@@ -219,7 +220,9 @@ function nameOf(account: any, key: string): string {
  */
 function canRecoverAccount(account: any): boolean {
     if (!account) return false;
-    if (platformOf(account) === 'wx') return hasWxCredential(account) || !!String(account.loginBuffer || '').trim();
+    if (platformOf(account) === 'wx') {
+        return hasWxCredential(account) || !!String(account.loginBuffer || '').trim() || hasExternalCodeSource(account);
+    }
     return isQqCodeRefreshConfigured();
 }
 
@@ -241,7 +244,10 @@ async function renewFor(account: any, key: string, reason: 'offline' | 'manual' 
         return { ...result, accountName: result?.accountName || accountName, codeIssued: false };
     }
     if (reason === 'manual') {
-        const result = await refreshAccountCredential(key);
+        // 外部取码账号没有本地 token 可滚，手动续期直接走换码链路。
+        const result = hasExternalCodeSource(account)
+            ? await ensureFreshGameCode(key)
+            : await refreshAccountCredential(key);
         return { ...result, accountName: result?.accountName || accountName };
     }
     // offline：buffer 优先，只有被服务端拒绝时才动用 refresh token。
@@ -314,7 +320,7 @@ async function refreshAndMaybeRestart(accountId: unknown, reason: 'offline' | 'm
     const account = findAccount(key);
     if (!account) return false;
     if (reason === 'offline' && !canRecoverAccount(account)) return false;
-    if (reason !== 'offline' && platformOf(account) === 'wx' && !hasWxCredential(account)) return false;
+    if (reason !== 'offline' && platformOf(account) === 'wx' && !hasWxCredential(account) && !hasExternalCodeSource(account)) return false;
     inFlight.add(key);
     const isPreflight = reason === 'preflight';
     try {

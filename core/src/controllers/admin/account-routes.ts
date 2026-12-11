@@ -752,6 +752,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     qqQrLogin: body.qqQrLogin,
                     napCatEndpoint: body.napCatEndpoint,
                     napCatSignature: body.napCatSignature,
+                    wxCodeSource: body.wxCodeSource,
                 })
                 : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
             res.json({ ok: true, data: loginSettings });

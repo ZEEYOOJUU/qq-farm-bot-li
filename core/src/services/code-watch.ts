@@ -8,6 +8,8 @@ export {};
  * 的判定，避免账号管理页每 10 秒轮询时重复弹提示或反复打续期接口。
  */
 
+const { hasExternalCodeSource } = require('./wx-login/external-code');
+
 export type CodeHealthLevel = 'ok' | 'unknown' | 'expiring' | 'expired' | 'refresh_failed' | 'offline';
 
 export interface CodeHealthItem {
@@ -86,7 +88,9 @@ function normalizeExpiry(value: unknown): number {
 
 /** 与 wx-credential.hasRenewableCredential 保持一致：loginBuffer 也能直接换 Code。 */
 function hasRenewableCredential(account: any): boolean {
-    return !!String(account?.loginBuffer || '').trim() || !!String(account?.refreshtoken || '').trim();
+    return !!String(account?.loginBuffer || '').trim()
+        || !!String(account?.refreshtoken || '').trim()
+        || hasExternalCodeSource(account);
 }
 
 function isOfflineLevel(level: CodeHealthLevel): boolean {

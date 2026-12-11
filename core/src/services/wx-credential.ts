@@ -20,6 +20,7 @@ export {};
 const store = require('../models/store');
 const { WxLoginService } = require('./wx-login/service');
 const { classifyProtocolError } = require('./wx-login/recovery-policy');
+const { hasExternalCodeSource, fetchExternalGameCode } = require('./wx-login/external-code');
 
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const wxLogin = new WxLoginService();
@@ -52,7 +53,9 @@ function hasWxCredential(account: any): boolean {
 function hasRenewableCredential(account: any): boolean {
     return !!account
         && String(account.platform || '') === 'wx'
-        && (!!String(account.loginBuffer || '').trim() || !!String(account.refreshtoken || '').trim());
+        && (!!String(account.loginBuffer || '').trim()
+            || !!String(account.refreshtoken || '').trim()
+            || hasExternalCodeSource(account));
 }
 
 /**
@@ -259,6 +262,37 @@ async function doEnsureFreshGameCode(accountId: unknown): Promise<CredentialRefr
     if (String(account.platform || '') !== 'wx') {
         return { ok: false, accountId: String(account.id), accountName, error: '仅微信账号支持自动换码' };
     }
+
+    // 0) 外部取码服务优先：账号绑定了 ref 且服务已配置时，Code 由外部签发，
+    //    本地不再需要 loginBuffer / refreshtoken。
+    if (hasExternalCodeSource(account)) {
+        const externalAttemptAt = Date.now();
+        try {
+            const code = await fetchExternalGameCode(account);
+            store.addOrUpdateAccount({
+                id: String(account.id),
+                code,
+                wxCredentialLastAttemptAt: externalAttemptAt,
+                wxCredentialRefreshError: '',
+                wxCredentialNeedsRescan: false,
+            } as any);
+            return { ok: true, accountId: String(account.id), accountName, code, codeIssued: true };
+        }
+        catch (error: any) {
+            const message = String((error && error.message) || '外部取码服务取码失败');
+            // 本地仍有长效凭证时回退到原链路；都没有就直接报外部源的错，且不标 needsRescan
+            // —— 外部服务可能只是暂时不可用，标死会让自动重登永久停手。
+            if (!String(account.loginBuffer || '').trim() && !String(account.refreshtoken || '').trim()) {
+                store.addOrUpdateAccount({
+                    id: String(account.id),
+                    wxCredentialLastAttemptAt: externalAttemptAt,
+                    wxCredentialRefreshError: message,
+                } as any);
+                return { ok: false, accountId: String(account.id), accountName, error: message, kind: 'external_failed' };
+            }
+        }
+    }
+
     const loginBuffer = String(account.loginBuffer || '').trim();
     const refreshToken = String(account.refreshtoken || '').trim();
     if (!loginBuffer && !refreshToken) {

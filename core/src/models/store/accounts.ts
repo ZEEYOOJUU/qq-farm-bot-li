@@ -76,6 +76,8 @@ function normalizeAccount(raw: any): Account {
     if (accessToken) account.accesstoken = accessToken;
     const loginBuffer = String(source.loginBuffer || '').trim();
     if (loginBuffer) account.loginBuffer = loginBuffer;
+    const yybRef = String(source.yybRef || '').trim();
+    if (yybRef) account.yybRef = yybRef;
     for (const key of ['expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt'] as const) {
         const value = Number(source[key]);
         if (Number.isFinite(value) && value > 0) account[key] = value;
@@ -99,7 +101,7 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string; openid
     const cleanAccount: any = {};
     for (const key of [
         'id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick',
-        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer',
+        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer', 'yybRef',
         'expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt', 'wxCredentialRefreshError',
         'wxCredentialNeedsRescan',
     ]) {

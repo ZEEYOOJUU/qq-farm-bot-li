@@ -208,6 +208,8 @@ export interface LoginSettings {
   qqQrLogin: boolean;
   napCatEndpoint: string;
   napCatSignature: string;
+  /** 外部微信取码服务（YYB-Go-Enhanced）的地址与协议令牌。 */
+  wxCodeSource: { baseUrl: string; token: string };
 }
 
 export interface DeviceInfo {

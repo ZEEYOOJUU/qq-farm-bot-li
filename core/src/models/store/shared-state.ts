@@ -50,6 +50,7 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     qqQrLogin: true,
     napCatEndpoint: '',
     napCatSignature: '',
+    wxCodeSource: { baseUrl: '', token: '' },
 };
 
 const DEFAULT_QQ_BOT_PUSH: QqBotPushConfig = defaultQqBotPushConfig();
@@ -688,6 +689,8 @@ function loadGlobalConfig(): void {
             }
 
             if (data.loginSettings && typeof data.loginSettings === 'object') {
+                const srcWxSource = (data.loginSettings.wxCodeSource && typeof data.loginSettings.wxCodeSource === 'object')
+                    ? data.loginSettings.wxCodeSource : {};
                 globalConfig.loginSettings = {
                     wechatQrLogin: typeof data.loginSettings.wechatQrLogin === 'boolean'
                         ? data.loginSettings.wechatQrLogin
@@ -701,6 +704,10 @@ function loadGlobalConfig(): void {
                     napCatSignature: typeof data.loginSettings.napCatSignature === 'string'
                         ? data.loginSettings.napCatSignature.trim()
                         : DEFAULT_LOGIN_SETTINGS.napCatSignature,
+                    wxCodeSource: {
+                        baseUrl: typeof srcWxSource.baseUrl === 'string' ? srcWxSource.baseUrl.trim() : '',
+                        token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : '',
+                    },
                 };
             }
 
