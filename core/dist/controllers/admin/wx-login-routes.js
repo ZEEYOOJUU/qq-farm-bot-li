@@ -7,6 +7,7 @@ const node_crypto_1 = __importDefault(require("node:crypto"));
 const service_1 = require("../../services/wx-login/service");
 const { createAuthRequired } = require('./middleware');
 const store = require('../../models/store');
+const externalCode = require('../../services/wx-login/external-code');
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const TASK_TTL_MS = 110_000;
 const tasks = new Map();
@@ -24,26 +25,71 @@ function findTask(req, res) {
     return task;
 }
 async function createTask() {
+    const id = node_crypto_1.default.randomBytes(32).toString('hex');
+    // 外部取码服务可用时走它的协议级扫码：应用宝网页 OAuth 已被微信收紧，本仓库自己的扫码拿不到凭据。
+    if (externalCode.getSource()) {
+        const { sessionId, qr } = await externalCode.createExternalQrSession();
+        let snapshot = new Set();
+        try {
+            snapshot = new Set((await externalCode.listExternalAccounts()).map((account) => account.id));
+        }
+        catch { /* 集成令牌缺失时快照为空，授权后按 updated_at 兜底定位 */ }
+        return { id, createdAt: Date.now(), status: 'waiting', session: { cookies: new Map(), uuid: sessionId }, qr, externalSessionId: sessionId, accountSnapshot: snapshot };
+    }
     const { session, qr } = await wxLogin.createQrSession();
-    const task = { id: node_crypto_1.default.randomBytes(32).toString('hex'), createdAt: Date.now(), status: 'waiting', session, qr };
-    tasks.set(task.id, task);
-    return task;
+    return { id, createdAt: Date.now(), status: 'waiting', session, qr };
 }
-async function poll(task) { if (task.status === 'authorized' || task.status === 'ready_for_code')
-    return; task.status = await wxLogin.poll(task.session); }
+async function poll(task) {
+    if (task.status === 'authorized' || task.status === 'ready_for_code')
+        return;
+    task.status = task.externalSessionId
+        ? await externalCode.pollExternalQrSession(task.externalSessionId)
+        : await wxLogin.poll(task.session);
+}
 async function confirm(task) {
     if (task.status !== 'authorized')
         throw new Error('Waiting for scan authorization');
+    if (task.externalSessionId) {
+        const source = externalCode.getSource();
+        const product = source?.product || externalCode.DEFAULT_PRODUCT;
+        const snapshot = task.accountSnapshot || new Set();
+        // 控制台扫码在 authorized 之后必须再确认一次才会真正建号（PrepareSession + ManualAuth）。
+        await externalCode.confirmExternalQrSession(task.externalSessionId);
+        // 建号落库可能有延迟：轮询几次再判定失败。
+        let ref = '';
+        let accounts = [];
+        for (let attempt = 0; attempt < 6 && !ref; attempt++) {
+            if (attempt > 0)
+                await new Promise(resolve => setTimeout(resolve, 1500));
+            accounts = await externalCode.listExternalAccounts();
+            ref = externalCode.resolveExternalAccountRef(accounts, snapshot, product, task.createdAt);
+        }
+        if (!ref) {
+            console.error(`[微信登录] 外部取码服务未找到账号：product=${product} since=${task.createdAt} accounts=${JSON.stringify(accounts.map((account) => ({ id: account.id, product: account.scanProduct, updatedAt: account.updatedAt })))}`);
+            throw new Error('扫码已授权，但未在外部取码服务找到对应账号，请重新扫码');
+        }
+        const matched = accounts.find((account) => account.id === ref);
+        task.externalRef = ref;
+        task.session.nickname = matched?.displayName || task.session.nickname;
+        task.status = 'ready_for_code';
+        return;
+    }
     await wxLogin.confirm(task.session);
     task.status = 'ready_for_code';
 }
-async function consumeCode(task) { if (task.status !== 'ready_for_code')
-    throw new Error('Login code is not ready'); task.code = await wxLogin.issueCode(task.session, TARGET_APP_ID); }
+async function consumeCode(task) {
+    if (task.status !== 'ready_for_code')
+        throw new Error('Login code is not ready');
+    task.code = task.externalRef
+        ? await externalCode.fetchExternalGameCode({ yybRef: task.externalRef })
+        : await wxLogin.issueCode(task.session, TARGET_APP_ID);
+}
 function mountWxLoginRoutes(app, ctx) {
     app.use('/api/wx-login', createAuthRequired(ctx));
     app.post('/api/wx-login/tasks', async (req, res) => { if (req.body?.app_id && req.body.app_id !== TARGET_APP_ID)
         return res.status(400).json({ ok: false, error: 'Unsupported app_id' }); try {
         const task = await createTask();
+        tasks.set(task.id, task);
         res.json({ ok: true, data: { ...publicTask(task), qr_url: `/api/wx-login/tasks/${task.id}/qr` } });
     }
     catch (error) {
@@ -94,22 +140,25 @@ function mountWxLoginRoutes(app, ctx) {
                 task.pending = consumeCode(task).finally(() => { task.pending = undefined; });
             await task.pending;
             // 续期凭据随 Code 一起下发：前端在新增/重新登录账号时一并提交，之后就能免扫码续期。
-            const credential = {
-                wxid: task.session.openid || '',
-                refreshtoken: task.session.refreshtoken || '',
-                accesstoken: task.session.accesstoken || '',
-                loginBuffer: task.session.loginBuffer || '',
-                expires_in: Number(task.session.expires_in) || 0,
-                expires_at: Number(task.session.expires_at) || 0,
-                wxCredentialRefreshedAt: Number(task.session.expires_at) ? Date.now() : 0,
-            };
+            // 外部取码源没有本地长效凭据，只下发 yybRef，掉线时由外部服务换 Code。
+            const credential = task.externalRef
+                ? { wxid: '', refreshtoken: '', accesstoken: '', loginBuffer: '', expires_in: 0, expires_at: 0, yybRef: task.externalRef }
+                : {
+                    wxid: task.session.openid || '',
+                    refreshtoken: task.session.refreshtoken || '',
+                    accesstoken: task.session.accesstoken || '',
+                    loginBuffer: task.session.loginBuffer || '',
+                    expires_in: Number(task.session.expires_in) || 0,
+                    expires_at: Number(task.session.expires_at) || 0,
+                    wxCredentialRefreshedAt: Number(task.session.expires_at) ? Date.now() : 0,
+                };
             const body = (req.body && typeof req.body === 'object') ? req.body : {};
             const accountId = String(body.account_id || body.accountId || '').trim();
             // 只要拿到长效凭证就写回：部分环境不回传 refreshtoken，
             // 但 loginBuffer 仍可直接换 Code，不能因为缺 refreshtoken 就丢掉整套凭据。
             let credentialSaveError = '';
             let codeSavedToAccount = false;
-            if (accountId && (credential.refreshtoken || credential.loginBuffer)) {
+            if (accountId && (credential.refreshtoken || credential.loginBuffer || credential.yybRef)) {
                 // 编辑重扫场景：直接把新凭据写回账号，避免只更新 Code 导致下次续期用旧 token。
                 try {
                     store.addOrUpdateAccount({
@@ -124,6 +173,7 @@ function mountWxLoginRoutes(app, ctx) {
                         wxCredentialRefreshedAt: credential.wxCredentialRefreshedAt,
                         wxCredentialLastAttemptAt: Date.now(),
                         wxCredentialRefreshError: '',
+                        ...(credential.yybRef ? { yybRef: credential.yybRef } : {}),
                     });
                     codeSavedToAccount = true;
                 }

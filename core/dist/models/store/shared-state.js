@@ -45,7 +45,7 @@ const DEFAULT_LOGIN_SETTINGS = {
     qqQrLogin: true,
     napCatEndpoint: '',
     napCatSignature: '',
-    wxCodeSource: { baseUrl: '', token: '' },
+    wxCodeSource: { baseUrl: '', token: '', product: '', integrationToken: '', username: '', password: '' },
 };
 const DEFAULT_QQ_BOT_PUSH = (0, qq_bot_push_1.defaultQqBotPushConfig)();
 const DEFAULT_ACCOUNT_CONFIG = {
@@ -655,6 +655,10 @@ function loadGlobalConfig() {
                     wxCodeSource: {
                         baseUrl: typeof srcWxSource.baseUrl === 'string' ? srcWxSource.baseUrl.trim() : '',
                         token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : '',
+                        product: typeof srcWxSource.product === 'string' ? srcWxSource.product.trim() : '',
+                        integrationToken: typeof srcWxSource.integrationToken === 'string' ? srcWxSource.integrationToken.trim() : '',
+                        username: typeof srcWxSource.username === 'string' ? srcWxSource.username.trim() : '',
+                        password: typeof srcWxSource.password === 'string' ? srcWxSource.password : '',
                     },
                 };
             }
