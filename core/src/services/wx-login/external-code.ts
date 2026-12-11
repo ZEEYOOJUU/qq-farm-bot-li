@@ -25,6 +25,8 @@ interface ExternalSource {
     token: string;
     product: string;
     integrationToken: string;
+    username: string;
+    password: string;
 }
 
 export interface ExternalAccount {
@@ -45,6 +47,8 @@ function getSource(): ExternalSource | null {
         token: String(settings?.wxCodeSource?.token || '').trim(),
         product: String(settings?.wxCodeSource?.product || '').trim() || DEFAULT_PRODUCT,
         integrationToken: String(settings?.wxCodeSource?.integrationToken || '').trim(),
+        username: String(settings?.wxCodeSource?.username || '').trim(),
+        password: String(settings?.wxCodeSource?.password || ''),
     };
 }
 
@@ -75,30 +79,78 @@ async function requestJson(url: string, init: {
     return response.json();
 }
 
+/**
+ * 控制台会话（Cookie）缓存。
+ *
+ * 协议级 `/wx/qrcodeauth` 授权后不会建号，建号只在控制台 `/qr` 流程里发生，
+ * 所以面板扫码必须走控制台接口，而它要求网页登录会话。
+ */
+let sessionCookie = '';
+let sessionAt = 0;
+const SESSION_TTL_MS = 30 * 60_000;
+
+async function loginSession(source: ExternalSource): Promise<string> {
+    if (!source.username || !source.password) {
+        throw new Error('未配置外部取码服务的登录账号，无法使用面板扫码');
+    }
+    const response = await fetch(`${source.baseUrl}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: source.username, password: source.password }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`外部取码服务登录失败（HTTP ${response.status}）`);
+    const setCookies = typeof (response.headers as any).getSetCookie === 'function'
+        ? (response.headers as any).getSetCookie()
+        : (response.headers.get('set-cookie') ? [response.headers.get('set-cookie')] : []);
+    const cookie = setCookies.map((value: string) => value.split(';', 1)[0]).filter(Boolean).join('; ');
+    if (!cookie) throw new Error('外部取码服务登录未返回会话');
+    sessionCookie = cookie;
+    sessionAt = Date.now();
+    return cookie;
+}
+
+async function ensureSession(source: ExternalSource, force = false): Promise<string> {
+    if (!force && sessionCookie && Date.now() - sessionAt < SESSION_TTL_MS) return sessionCookie;
+    return loginSession(source);
+}
+
 /** 创建外部扫码会话，返回会话 id 与二维码图片。 */
 async function createExternalQrSession(): Promise<{ sessionId: string; qr: Buffer }> {
     const source = getSource();
     if (!source) throw new Error('未配置外部取码服务地址');
-    const payload = await requestJson(`${source.baseUrl}/wx/qrcodeauth?as_base64=true`, {
+    const cookie = await ensureSession(source);
+    const payload = await requestJson(`${source.baseUrl}/qr`, {
         method: 'POST',
-        headers: protocolHeaders(source),
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
         body: JSON.stringify({ product: source.product }),
     });
     const data = payload?.data || {};
     const sessionId = String(data.session_id || '').trim();
     if (!sessionId) throw new Error('外部取码服务未返回 session_id');
+
+    // 控制台流程只给 image_url，二维码要带会话 Cookie 再取一次。
     const image = String(data.image_base64 || '');
-    const base64 = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
-    if (!base64) throw new Error('外部取码服务未返回二维码');
-    return { sessionId, qr: Buffer.from(base64, 'base64') };
+    if (image) {
+        const base64 = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
+        return { sessionId, qr: Buffer.from(base64, 'base64') };
+    }
+    const imageUrl = String(data.image_url || `/qr/${sessionId}/image`);
+    const response = await fetch(`${source.baseUrl}${imageUrl.startsWith('/') ? '' : '/'}${imageUrl}`, {
+        headers: { Cookie: cookie },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`外部取码服务二维码下载失败（HTTP ${response.status}）`);
+    return { sessionId, qr: Buffer.from(await response.arrayBuffer()) };
 }
 
 /** 轮询外部扫码状态（长轮询），映射成本仓库的 ScanStatus。 */
 async function pollExternalQrSession(sessionId: string): Promise<'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired'> {
     const source = getSource();
     if (!source) throw new Error('未配置外部取码服务地址');
-    const payload = await requestJson(`${source.baseUrl}/wx/qrcodeauth/${encodeURIComponent(sessionId)}/poll`, {
-        headers: protocolHeaders(source),
+    const cookie = await ensureSession(source);
+    const payload = await requestJson(`${source.baseUrl}/qr/${encodeURIComponent(sessionId)}/poll`, {
+        headers: { Cookie: cookie },
         timeoutMs: POLL_TIMEOUT_MS,
     });
     const status = String(payload?.data?.status || '').trim();

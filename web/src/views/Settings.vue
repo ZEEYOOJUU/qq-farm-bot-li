@@ -1549,7 +1549,7 @@ const localLoginSettings = ref({
   qqQrLogin: false,
   napCatEndpoint: '',
   napCatSignature: '',
-  wxCodeSource: { baseUrl: '', token: '', product: '', integrationToken: '' },
+  wxCodeSource: { baseUrl: '', token: '', product: '', integrationToken: '', username: '', password: '' },
 })
 const devicePresets = ref<any[]>([])
 const selectedPresetId = ref('')
@@ -1589,6 +1589,8 @@ function normalizeLoginSettings(source: any) {
       token: typeof source?.wxCodeSource?.token === 'string' ? source.wxCodeSource.token.trim() : '',
       product: typeof source?.wxCodeSource?.product === 'string' ? source.wxCodeSource.product.trim() : '',
       integrationToken: typeof source?.wxCodeSource?.integrationToken === 'string' ? source.wxCodeSource.integrationToken.trim() : '',
+      username: typeof source?.wxCodeSource?.username === 'string' ? source.wxCodeSource.username.trim() : '',
+      password: typeof source?.wxCodeSource?.password === 'string' ? source.wxCodeSource.password : '',
     },
   }
 }
@@ -2784,6 +2786,16 @@ onBeforeUnmount(() => {
               v-model="localLoginSettings.wxCodeSource.integrationToken"
               label="外部取码服务集成令牌"
               placeholder="YYB-Go-Enhanced 的 YYB_INTEGRATION_TOKEN，扫码后定位账号用"
+            />
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.username"
+              label="外部取码服务登录账号"
+              placeholder="YYB-Go-Enhanced 控制台用户名，面板扫码需要"
+            />
+            <BaseInput
+              v-model="localLoginSettings.wxCodeSource.password"
+              label="外部取码服务登录密码"
+              placeholder="YYB-Go-Enhanced 控制台密码"
             />
             <p class="text-xs opacity-60">
               配置后，绑定了「外部取码账号 ref」的微信账号掉线时会从这里自动换 Code；面板扫码登录也改走这个服务。

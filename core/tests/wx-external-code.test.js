@@ -130,31 +130,88 @@ const FULL_SOURCE = {
         token: 'protocol-token',
         product: 'pcmgr',
         integrationToken: 'integration-token',
+        username: 'admin',
+        password: 'secret',
     },
 };
 
-test('创建扫码会话：返回 session id 与二维码，并带上渠道', async () => {
-    const external = loadExternalCode(FULL_SOURCE);
-    const fetchStub = stubFetch(async () => ({
+function loginResponse() {
+    return {
         ok: true,
         status: 200,
-        json: async () => ({ code: 0, data: { session_id: 'sid-1', image_base64: 'data:image/jpeg;base64,QUJD', product: 'pcmgr' } }),
-    }));
+        headers: new Headers({ 'set-cookie': 'yyb_session=abc; Path=/' }),
+        json: async () => ({ code: 0, msg: 'success' }),
+    };
+}
+
+test('创建扫码会话：先登录控制台再创建会话并下载二维码', async () => {
+    const external = loadExternalCode(FULL_SOURCE);
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        if (url.endsWith('/qr')) {
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ code: 0, data: { session_id: 'sid-1', image_url: '/qr/sid-1/image', product: 'pcmgr' } }),
+            };
+        }
+        return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => Buffer.from('IMAGE') };
+    });
     try {
         const session = await external.createExternalQrSession();
         assert.equal(session.sessionId, 'sid-1');
-        assert.equal(session.qr.toString('utf8'), 'ABC');
-        assert.equal(fetchStub.calls[0].url, 'http://127.0.0.1:3010/wx/qrcodeauth?as_base64=true');
-        assert.equal(fetchStub.calls[0].init.headers.Authorization, 'Bearer protocol-token');
-        assert.deepEqual(JSON.parse(fetchStub.calls[0].init.body), { product: 'pcmgr' });
+        assert.equal(session.qr.toString('utf8'), 'IMAGE');
+        assert.deepEqual(fetchStub.calls.map(call => call.url), [
+            'http://127.0.0.1:3010/login',
+            'http://127.0.0.1:3010/qr',
+            'http://127.0.0.1:3010/qr/sid-1/image',
+        ]);
+        assert.deepEqual(JSON.parse(fetchStub.calls[0].init.body), { username: 'admin', password: 'secret' });
+        assert.deepEqual(JSON.parse(fetchStub.calls[1].init.body), { product: 'pcmgr' });
+        assert.equal(fetchStub.calls[1].init.headers.Cookie, 'yyb_session=abc');
     } finally {
         fetchStub.restore();
     }
 });
 
-test('创建扫码会话：缺少 session_id 或二维码时抛错', async () => {
+test('创建扫码会话：会话直接带 image_base64 时不再下载', async () => {
     const external = loadExternalCode(FULL_SOURCE);
-    const fetchStub = stubFetch(async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }));
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ code: 0, data: { session_id: 'sid-2', image_base64: 'data:image/jpeg;base64,QUJD' } }),
+        };
+    });
+    try {
+        const session = await external.createExternalQrSession();
+        assert.equal(session.qr.toString('utf8'), 'ABC');
+        assert.equal(fetchStub.calls.length, 2);
+    } finally {
+        fetchStub.restore();
+    }
+});
+
+test('创建扫码会话：未配置登录账号时直接抛错', async () => {
+    const external = loadExternalCode({ wxCodeSource: { baseUrl: 'http://127.0.0.1:3010', token: '', product: 'pcmgr', integrationToken: '', username: '', password: '' } });
+    const fetchStub = stubFetch(async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) }));
+    try {
+        await assert.rejects(() => external.createExternalQrSession(), /登录账号/);
+        assert.equal(fetchStub.calls.length, 0);
+    } finally {
+        fetchStub.restore();
+    }
+});
+
+test('创建扫码会话：缺少 session_id 时抛错', async () => {
+    const external = loadExternalCode(FULL_SOURCE);
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: {} }) };
+    });
     try {
         await assert.rejects(() => external.createExternalQrSession(), /session_id/);
     } finally {
@@ -172,10 +229,15 @@ test('轮询状态映射成本仓库的 ScanStatus', async () => {
         ['cancelled', 'cancelled'],
     ];
     for (const [remote, expected] of cases) {
-        const fetchStub = stubFetch(async () => ({ ok: true, status: 200, json: async () => ({ data: { status: remote } }) }));
+        const fetchStub = stubFetch(async (url) => {
+            if (url.endsWith('/login')) return loginResponse();
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: { status: remote } }) };
+        });
         try {
             assert.equal(await external.pollExternalQrSession('sid-1'), expected);
-            assert.equal(fetchStub.calls[0].url, 'http://127.0.0.1:3010/wx/qrcodeauth/sid-1/poll');
+            const pollCall = fetchStub.calls[fetchStub.calls.length - 1];
+            assert.equal(pollCall.url, 'http://127.0.0.1:3010/qr/sid-1/poll');
+            assert.equal(pollCall.init.headers.Cookie, 'yyb_session=abc');
         } finally {
             fetchStub.restore();
         }
@@ -184,7 +246,10 @@ test('轮询状态映射成本仓库的 ScanStatus', async () => {
 
 test('轮询遇到未知状态时抛错', async () => {
     const external = loadExternalCode(FULL_SOURCE);
-    const fetchStub = stubFetch(async () => ({ ok: true, status: 200, json: async () => ({ data: { status: 'weird' } }) }));
+    const fetchStub = stubFetch(async (url) => {
+        if (url.endsWith('/login')) return loginResponse();
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: { status: 'weird' } }) };
+    });
     try {
         await assert.rejects(() => external.pollExternalQrSession('sid-1'), /无法识别/);
     } finally {

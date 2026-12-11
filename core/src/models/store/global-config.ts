@@ -118,6 +118,8 @@ function normalizeLoginSettings(input: unknown): LoginSettings {
             token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.token,
             product: typeof srcWxSource.product === 'string' ? srcWxSource.product.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.product,
             integrationToken: typeof srcWxSource.integrationToken === 'string' ? srcWxSource.integrationToken.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.integrationToken,
+            username: typeof srcWxSource.username === 'string' ? srcWxSource.username.trim() : DEFAULT_LOGIN_SETTINGS.wxCodeSource.username,
+            password: typeof srcWxSource.password === 'string' ? srcWxSource.password : DEFAULT_LOGIN_SETTINGS.wxCodeSource.password,
         },
     };
 }
