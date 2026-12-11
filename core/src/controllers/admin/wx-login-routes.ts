@@ -59,14 +59,20 @@ async function confirm(task: Task): Promise<void> {
     if (task.status !== 'authorized') throw new Error('Waiting for scan authorization');
     if (task.externalSessionId) {
         const source = externalCode.getSource();
-        const accounts = await externalCode.listExternalAccounts();
-        const ref = externalCode.resolveExternalAccountRef(
-            accounts,
-            task.accountSnapshot || new Set<string>(),
-            source?.product || externalCode.DEFAULT_PRODUCT,
-            task.createdAt,
-        );
-        if (!ref) throw new Error('扫码已授权，但未在外部取码服务找到对应账号，请重新扫码');
+        const product = source?.product || externalCode.DEFAULT_PRODUCT;
+        const snapshot = task.accountSnapshot || new Set<string>();
+        // 外部服务授权后建号还要跑一次 ManualAuth，账号落库有延迟：轮询几次再判定失败。
+        let ref = '';
+        let accounts: any[] = [];
+        for (let attempt = 0; attempt < 6 && !ref; attempt++) {
+            if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1500));
+            accounts = await externalCode.listExternalAccounts();
+            ref = externalCode.resolveExternalAccountRef(accounts, snapshot, product, task.createdAt);
+        }
+        if (!ref) {
+            console.error(`[微信登录] 外部取码服务未找到账号：product=${product} since=${task.createdAt} accounts=${JSON.stringify(accounts.map((account: any) => ({ id: account.id, product: account.scanProduct, updatedAt: account.updatedAt })))}`);
+            throw new Error('扫码已授权，但未在外部取码服务找到对应账号，请重新扫码');
+        }
         const matched = accounts.find((account: any) => account.id === ref);
         task.externalRef = ref;
         task.session.nickname = matched?.displayName || task.session.nickname;
