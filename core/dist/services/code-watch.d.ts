@@ -1,12 +1,4 @@
 export {};
-/**
- * 账号 Code 自动监听（账号管理页）。
- *
- * 游戏登录 Code 是一次性的：微信侧有 expires_at / refreshtoken / loginBuffer，
- * 可以在到期前主动换 Code；QQ 侧没有到期时间，只能靠掉线日志判断 Code 是否
- * 已经失效。这里把两类信号聚合成前端可直接消费的状态，并给出「能否自动补 Code」
- * 的判定，避免账号管理页每 10 秒轮询时重复弹提示或反复打续期接口。
- */
 export type CodeHealthLevel = 'ok' | 'unknown' | 'expiring' | 'expired' | 'refresh_failed' | 'offline';
 export interface CodeHealthItem {
     accountId: string;

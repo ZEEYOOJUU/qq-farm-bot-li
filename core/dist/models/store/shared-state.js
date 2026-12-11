@@ -45,6 +45,7 @@ const DEFAULT_LOGIN_SETTINGS = {
     qqQrLogin: true,
     napCatEndpoint: '',
     napCatSignature: '',
+    wxCodeSource: { baseUrl: '', token: '' },
 };
 const DEFAULT_QQ_BOT_PUSH = (0, qq_bot_push_1.defaultQqBotPushConfig)();
 const DEFAULT_ACCOUNT_CONFIG = {
@@ -636,6 +637,8 @@ function loadGlobalConfig() {
                 };
             }
             if (data.loginSettings && typeof data.loginSettings === 'object') {
+                const srcWxSource = (data.loginSettings.wxCodeSource && typeof data.loginSettings.wxCodeSource === 'object')
+                    ? data.loginSettings.wxCodeSource : {};
                 globalConfig.loginSettings = {
                     wechatQrLogin: typeof data.loginSettings.wechatQrLogin === 'boolean'
                         ? data.loginSettings.wechatQrLogin
@@ -649,6 +652,10 @@ function loadGlobalConfig() {
                     napCatSignature: typeof data.loginSettings.napCatSignature === 'string'
                         ? data.loginSettings.napCatSignature.trim()
                         : DEFAULT_LOGIN_SETTINGS.napCatSignature,
+                    wxCodeSource: {
+                        baseUrl: typeof srcWxSource.baseUrl === 'string' ? srcWxSource.baseUrl.trim() : '',
+                        token: typeof srcWxSource.token === 'string' ? srcWxSource.token.trim() : '',
+                    },
                 };
             }
             if (data.systemConfig && typeof data.systemConfig === 'object') {

@@ -17,6 +17,8 @@ export interface Account {
     accesstoken?: string;
     /** 换取游戏登录 Code 的原始凭证。 */
     loginBuffer?: string;
+    /** 外部取码服务（YYB-Go-Enhanced）里的账号 ref：数字 ID 或 OpenID。 */
+    yybRef?: string;
     expires_in?: number;
     expires_at?: number;
     wxCredentialRefreshedAt?: number;

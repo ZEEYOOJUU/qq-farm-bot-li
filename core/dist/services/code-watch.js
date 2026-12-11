@@ -4,6 +4,15 @@ exports.inspectAccountCodeHealth = inspectAccountCodeHealth;
 exports.buildCodeHealthSnapshot = buildCodeHealthSnapshot;
 exports.autoFixAccountCode = autoFixAccountCode;
 /**
+ * 账号 Code 自动监听（账号管理页）。
+ *
+ * 游戏登录 Code 是一次性的：微信侧有 expires_at / refreshtoken / loginBuffer，
+ * 可以在到期前主动换 Code；QQ 侧没有到期时间，只能靠掉线日志判断 Code 是否
+ * 已经失效。这里把两类信号聚合成前端可直接消费的状态，并给出「能否自动补 Code」
+ * 的判定，避免账号管理页每 10 秒轮询时重复弹提示或反复打续期接口。
+ */
+const { hasExternalCodeSource } = require('./wx-login/external-code');
+/**
  * 「即将到期」的提示窗口。
  *
  * 后端在到期前 5 分钟才真正滚令牌，所以界面提前 10 分钟转琥珀色即可。
@@ -33,7 +42,9 @@ function normalizeExpiry(value) {
 }
 /** 与 wx-credential.hasRenewableCredential 保持一致：loginBuffer 也能直接换 Code。 */
 function hasRenewableCredential(account) {
-    return !!String(account?.loginBuffer || '').trim() || !!String(account?.refreshtoken || '').trim();
+    return !!String(account?.loginBuffer || '').trim()
+        || !!String(account?.refreshtoken || '').trim()
+        || hasExternalCodeSource(account);
 }
 function isOfflineLevel(level) {
     return level === 'expired' || level === 'expiring' || level === 'refresh_failed' || level === 'offline';
