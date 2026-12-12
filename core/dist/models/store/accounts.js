@@ -84,6 +84,12 @@ function normalizeAccount(raw) {
     const yybRef = String(source.yybRef || '').trim();
     if (yybRef)
         account.yybRef = yybRef;
+    const provider = String(source.wxLoginProvider || '').trim();
+    if (provider)
+        account.wxLoginProvider = provider;
+    const scanGuid = String(source.wxLoginGuid || '').trim();
+    if (scanGuid)
+        account.wxLoginGuid = scanGuid;
     for (const key of ['expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt']) {
         const value = Number(source[key]);
         if (Number.isFinite(value) && value > 0)
@@ -109,7 +115,7 @@ function addOrUpdateAccount(acc) {
     const cleanAccount = {};
     for (const key of [
         'id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick',
-        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer', 'yybRef',
+        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer', 'yybRef', 'wxLoginProvider', 'wxLoginGuid',
         'expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt', 'wxCredentialRefreshError',
         'wxCredentialNeedsRescan',
     ]) {
@@ -177,6 +183,8 @@ function addOrUpdateAccount(acc) {
             ...(acc.refreshtoken ? { refreshtoken: String(acc.refreshtoken) } : {}),
             ...(acc.accesstoken ? { accesstoken: String(acc.accesstoken) } : {}),
             ...(acc.loginBuffer ? { loginBuffer: String(acc.loginBuffer) } : {}),
+            ...(acc.wxLoginProvider ? { wxLoginProvider: String(acc.wxLoginProvider) } : {}),
+            ...(acc.wxLoginGuid ? { wxLoginGuid: String(acc.wxLoginGuid) } : {}),
             ...(acc.expires_in ? { expires_in: Number(acc.expires_in) } : {}),
             ...(acc.expires_at ? { expires_at: Number(acc.expires_at) } : {}),
             ...(acc.wxCredentialRefreshedAt ? { wxCredentialRefreshedAt: Number(acc.wxCredentialRefreshedAt) } : {}),

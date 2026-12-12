@@ -1,0 +1,281 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { getChannel, listChannels, defaultChannel, CHANNELS, isChannelAvailable } = require('../dist/services/wx-login/channels/registry');
+const { CookieJar } = require('../dist/services/wx-login/channels/http');
+const { loginBufferHostAppId } = require('../dist/services/wx-login/channels/types');
+const { guidRegistrar, newAppStoreGuid, YYB_CLIENT_UA, WEIXIN_REFERER } = require('../dist/services/wx-login/channels/appstore');
+const { encodeClientFrame, parseWsUrl } = require('../dist/services/wx-login/channels/ws');
+const { ChannelExchangeError } = require('../dist/services/wx-login/channels/types');
+const { WxLoginService, describeChannelError } = require('../dist/services/wx-login/service');
+
+/** 替换 guid 注册入口为桩，测试不连真实 WebSocket 网关。 */
+function stubGuidRegistrar(task) {
+    const original = guidRegistrar.current;
+    const registered = [];
+    guidRegistrar.current = async (guid) => { registered.push(guid); };
+    return Promise.resolve(task()).finally(() => { guidRegistrar.current = original; }).then((value) => ({ value, registered }));
+}
+
+/** 构造 loginBuffer：base64(protobuf)，field 3 是宿主 AppID。 */
+function pbBytes(field, value) {
+    const buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8');
+    return Buffer.concat([Buffer.from([(field << 3) | 2, buf.length]), buf]);
+}
+
+function makeLoginBuffer(hostAppId, ticket = 'ticket') {
+    return Buffer.concat([
+        pbBytes(1, Buffer.from(ticket)),
+        pbBytes(2, Buffer.alloc(6, 0x22)),
+        pbBytes(3, hostAppId),
+    ]).toString('base64');
+}
+
+function response(body, setCookies = [], status = 200) {
+    return {
+        status,
+        headers: {
+            get: (name) => (String(name).toLowerCase() === 'set-cookie' ? (setCookies[0] || null) : null),
+            getSetCookie: () => setCookies,
+        },
+        arrayBuffer: async () => Buffer.from(body),
+    };
+}
+
+function withFetch(impl, task) {
+    const original = globalThis.fetch;
+    globalThis.fetch = impl;
+    return Promise.resolve(task()).finally(() => { globalThis.fetch = original; });
+}
+
+test('渠道注册表：应用宝(默认) → 手游助手 → 雷电', () => {
+    assert.deepEqual(listChannels().map(item => item.id), ['appstore', 'gameassist', 'ldplayer']);
+    assert.equal(defaultChannel(), 'appstore');
+    assert.equal(getChannel().id, 'appstore');
+    assert.equal(getChannel('ldplayer').canRefresh, false);
+    assert.equal(getChannel('gameassist').canRefresh, true);
+    assert.equal(getChannel('appstore').canRefresh, true);
+    assert.deepEqual(
+        Object.fromEntries(listChannels().map(item => [item.id, item.available])),
+        { gameassist: true, ldplayer: true, appstore: true },
+    );
+    assert.equal(isChannelAvailable('gameassist'), true);
+    assert.equal(isChannelAvailable('ldplayer'), true);
+    assert.equal(isChannelAvailable('appstore'), true);
+    assert.equal(isChannelAvailable('unknown'), false);
+    // 显式传未知渠道回落默认，避免旧账号/脏参数把扫码打挂。
+    assert.equal(getChannel('unknown').id, 'appstore');
+    assert.equal(CHANNELS.gameassist.label, '腾讯手游助手');
+    assert.equal(CHANNELS.ldplayer.label, '雷电模拟器');
+    assert.equal(CHANNELS.appstore.label, '应用宝');
+});
+
+test('渠道列表带齐前端下拉所需的展示字段', () => {
+    for (const item of listChannels()) {
+        assert.equal(typeof item.label, 'string');
+        assert.equal(typeof item.description, 'string');
+        assert.equal(typeof item.can_refresh, 'boolean');
+        assert.equal(typeof item.host_app_id, 'string');
+        assert.equal(typeof item.available, 'boolean');
+    }
+});
+
+test('各渠道 OAuth 参数符合渠道要求', () => {
+    const gameassist = getChannel('gameassist').buildOAuth();
+    const url = new URL(gameassist.url);
+    assert.equal(url.searchParams.get('appid'), 'wxef99873dbfab493c');
+    assert.match(url.searchParams.get('scope'), /snsapi_runtime_pcsdk/);
+    assert.match(gameassist.state, /^\d+$/, '手游助手 state 必须是数字');
+    assert.match(url.searchParams.get('redirect_uri'), /syzslogin\/syzs_oauth/);
+
+    const ldplayer = new URL(getChannel('ldplayer').buildOAuth().url);
+    assert.equal(ldplayer.searchParams.get('appid'), 'wx56135c126042c9e7');
+    assert.match(ldplayer.searchParams.get('redirect_uri'), /ldmnq\.com/);
+    assert.match(ldplayer.searchParams.get('scope'), /snsapi_runtime_pcsdk/);
+});
+
+test('应用宝：guid 先注册再进 OAuth 地址，state 就是 guid', async () => {
+    const { value: spec, registered } = await stubGuidRegistrar(async () => getChannel('appstore').buildOAuth());
+    assert.equal(registered.length, 1);
+    assert.match(registered[0], /^[0-9a-f]{32}$/);
+    const url = new URL(spec.url);
+    assert.equal(url.searchParams.get('appid'), 'wxd44977328b36e647');
+    assert.match(url.searchParams.get('redirect_uri'), /pcyyb_oauth/);
+    assert.equal(url.searchParams.get('state'), registered[0], 'OAuth state 必须等于注册的 guid');
+    assert.equal(spec.state, registered[0]);
+});
+
+test('Cookie 罐按域隔离，父域 cookie 可被子域读取', () => {
+    const jar = new CookieJar();
+    const headers = {
+        get: () => 'openid=oid; Path=/; Domain=.qq.com',
+        getSetCookie: () => ['openid=oid; Path=/; Domain=.qq.com', 'scoped=value; Path=/'],
+    };
+    jar.absorb('https://yybadaccess.3g.qq.com/any', headers);
+    assert.equal(jar.get('yybadaccess.3g.qq.com', 'openid'), 'oid');
+    assert.equal(jar.get('other.qq.com', 'openid'), 'oid');
+    assert.equal(jar.get('example.com', 'openid'), undefined);
+    assert.equal(jar.get('yybadaccess.3g.qq.com', 'scoped'), 'value');
+    assert.equal(jar.get('other.qq.com', 'scoped'), undefined);
+});
+
+test('loginBuffer 宿主 AppID 解析可用于渠道间防串用', () => {
+    assert.equal(loginBufferHostAppId(makeLoginBuffer('wx56135c126042c9e7')), 'wx56135c126042c9e7');
+    assert.equal(loginBufferHostAppId(makeLoginBuffer('wxd44977328b36e647')), 'wxd44977328b36e647');
+    assert.equal(loginBufferHostAppId(''), '');
+    assert.equal(loginBufferHostAppId('not-base64-protobuf'), '');
+});
+
+test('雷电模拟器：换票据直接产出 loginBuffer，无刷新能力', async () => {
+    const buffer = makeLoginBuffer('wx56135c126042c9e7');
+    await withFetch(
+        async () => response(JSON.stringify({ code: 200, data: buffer })),
+        async () => {
+            const credential = await getChannel('ldplayer').exchange('code-value', { jar: new CookieJar(), state: 's' });
+            assert.equal(credential.loginBuffer, buffer);
+            assert.equal(credential.provider, 'ldplayer');
+            assert.equal(credential.hostAppId, 'wx56135c126042c9e7');
+            assert.equal(credential.refreshToken, '');
+            assert.match(credential.openid, /^ld:[0-9a-f]{16}$/);
+            assert.equal(getChannel('ldplayer').refresh, undefined);
+        },
+    );
+});
+
+test('雷电模拟器：票据宿主不一致时拒绝，业务码非 200 时拒绝', async () => {
+    await withFetch(
+        async () => response(JSON.stringify({ code: 200, data: makeLoginBuffer('wxd44977328b36e647') })),
+        async () => assert.rejects(
+            () => getChannel('ldplayer').exchange('c', { jar: new CookieJar(), state: 's' }),
+            /unexpected host app id/,
+        ),
+    );
+    await withFetch(
+        async () => response(JSON.stringify({ code: 403, data: '' })),
+        async () => assert.rejects(
+            () => getChannel('ldplayer').exchange('c', { jar: new CookieJar(), state: 's' }),
+            /credential response rejected/,
+        ),
+    );
+});
+
+test('腾讯手游助手：回调 JSON 解析并复用同宿主取票据接口', async () => {
+    const buffer = makeLoginBuffer('wxd44977328b36e647');
+    const calls = [];
+    await withFetch(
+        async (url, init = {}) => {
+            calls.push({ url: String(url), init });
+            if (String(url).includes('syzs_oauth')) {
+                return response(JSON.stringify({
+                    openId: 'openid-syzs',
+                    accessToken: 'access-syzs',
+                    refreshToken: 'refresh-syzs',
+                    scope: 'snsapi_login,snsapi_runtime_pcsdk',
+                    expireTime: Math.floor(Date.now() / 1000) + 3600,
+                }));
+            }
+            return response(JSON.stringify({ code: 0, ext_info: { list_s: { login_buffer: { value: [buffer] } } } }));
+        },
+        async () => {
+            const credential = await getChannel('gameassist').exchange('wx-code', { jar: new CookieJar(), state: '123' });
+            assert.equal(credential.openid, 'openid-syzs');
+            assert.equal(credential.refreshToken, 'refresh-syzs');
+            assert.equal(credential.hostAppId, 'wxd44977328b36e647');
+            assert.equal(credential.provider, 'gameassist');
+            assert.ok(credential.expiresIn > 3000 && credential.expiresIn <= 3600);
+            assert.match(String(calls[1].url), /pcyyb_get_wx_login_buffer_auth/);
+        },
+    );
+});
+
+test('腾讯手游助手：回调缺少运行时授权时拒绝', async () => {
+    await withFetch(
+        async () => response(JSON.stringify({ openId: 'o', accessToken: 'a', scope: 'snsapi_login' })),
+        async () => assert.rejects(
+            () => getChannel('gameassist').exchange('c', { jar: new CookieJar(), state: '1' }),
+            /missing snsapi_runtime_pcsdk scope/,
+        ),
+    );
+});
+
+test('service：应用宝可创建扫码会话（guid 注册桩），雷电不能走自动连回', async () => {
+    const service = new WxLoginService();
+    const originalFetch = global.fetch;
+    // 二维码页 + 二维码图片。
+    global.fetch = async (url) => {
+        if (String(url).includes('open.weixin.qq.com')) {
+            return response('<img src="https://open.weixin.qq.com/connect/qrcode/uuid-value">', [], 200);
+        }
+        return response(Buffer.from([0x89, 0x50]), [], 200);
+    };
+    try {
+        const { value, registered } = await stubGuidRegistrar(() => service.createQrSession('appstore'));
+        const session = value.session;
+        assert.equal(session.channel, 'appstore');
+        assert.equal(session.state, registered[0], '会话 state 即注册的 guid');
+        assert.equal(registered[0].length, 32);
+    }
+    finally {
+        global.fetch = originalFetch;
+    }
+    await assert.rejects(() => service.refreshOAuthToken({
+        openid: 'o', refreshtoken: 'r', accesstoken: 'a', provider: 'ldplayer',
+    }), /一次性票据/);
+});
+
+test('guid 注册与 state 校验失败转成可操作的中文提示', () => {
+    const channel = getChannel('appstore');
+    const noPong = new ChannelExchangeError('appstore', 'guid_register', 'WeChat client GUID registration did not receive pong');
+    assert.match(describeChannelError(channel, noPong), /guid 激活未收到网关应答/);
+    const badState = new ChannelExchangeError('appstore', 'oauth_callback', 'WeChat authorization state is invalid');
+    assert.match(describeChannelError(channel, badState), /状态校验失败，请重新打开二维码/);
+});
+
+test('WebSocket 帧编码与 URL 解析', () => {
+    // PING 控制帧：FIN|opcode=0x89，掩码位 + 负载长度，负载已按 RFC 6455 掩码。
+    const frame = encodeClientFrame(0x9, Buffer.from('{"guid":"ab"}'));
+    assert.equal(frame[0], 0x89);
+    assert.equal(frame[1] & 0x80, 0x80, '客户端帧必须带掩码');
+    assert.equal(frame[1] & 0x7f, 13);
+    assert.equal(frame.length, 2 + 4 + 13);
+    // 长负载走 16 位长度扩展。
+    const long = encodeClientFrame(0x9, Buffer.alloc(300));
+    assert.equal(long[1] & 0x7f, 126);
+    assert.equal(long.readUInt16BE(2), 300);
+    // URL 解析。subscribe 的 wss 主机是 yybadaccessuse（与 HTTP 的 yybadaccess 不同域）。
+    const parsed = parseWsUrl('wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe');
+    assert.deepEqual(parsed, { host: 'yybadaccessuse.3g.qq.com', port: 443, path: '/pcyyb/subscribe', tls: true });
+    assert.throws(() => parseWsUrl('http://example.com'), /unsupported WebSocket scheme/);
+});
+
+test('应用宝 guid 与常量形态', () => {
+    assert.match(newAppStoreGuid(), /^[0-9a-f]{32}$/);
+    assert.notEqual(newAppStoreGuid(), newAppStoreGuid(), '每次扫码用新 guid');
+    assert.equal(YYB_CLIENT_UA, 'YYBAppClient/5.10.8200.6949');
+    assert.equal(WEIXIN_REFERER, 'https://open.weixin.qq.com/');
+});
+
+test('service：历史账号（无 provider）按应用宝端点续期，手游助手走 syzs', async () => {
+    const service = new WxLoginService();
+    const calls = [];
+    await withFetch(
+        async (url, init = {}) => {
+            calls.push(String(url));
+            return response(JSON.stringify({
+                code: 0,
+                user_info: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 7200 },
+            }));
+        },
+        async () => {
+            const legacy = await service.refreshOAuthToken({ openid: 'o', refreshtoken: 'r', accesstoken: 'a' });
+            assert.equal(legacy.accesstoken, 'new-access');
+            assert.equal(legacy.refreshtoken, 'new-refresh');
+            assert.match(calls[0], /pcyyb_refresh_token_auth/);
+
+            calls.length = 0;
+            const current = await service.refreshOAuthToken({ openid: 'o', refreshtoken: 'r', accesstoken: 'a', provider: 'gameassist' });
+            assert.equal(current.accesstoken, 'new-access');
+            assert.match(calls[0], /syzs_refresh_token/);
+        },
+    );
+});

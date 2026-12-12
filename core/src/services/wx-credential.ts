@@ -21,6 +21,7 @@ const store = require('../models/store');
 const { WxLoginService } = require('./wx-login/service');
 const { classifyProtocolError } = require('./wx-login/recovery-policy');
 const { hasExternalCodeSource, fetchExternalGameCode } = require('./wx-login/external-code');
+const { listChannels } = require('./wx-login/channels/registry');
 
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const wxLogin = new WxLoginService();
@@ -47,6 +48,38 @@ function hasWxCredential(account: any): boolean {
         && String(account.platform || '') === 'wx'
         && !!String(account.wxid || '').trim()
         && !!String(account.refreshtoken || '').trim();
+}
+
+/**
+ * 一次性票据渠道（雷电模拟器）没有 refreshtoken，也没有可用的刷新端点。
+ * 不在这里拦住，保活会反复拿一张 10 分钟就过期的票据去换 Code 并打满失败日志；
+ * 直接标记 needsRescan，让面板提示重新扫码。历史账号没有 provider 字段，按应用宝兼容。
+ */
+function isRescanOnlyAccount(account: any): boolean {
+    const provider = String(account?.wxLoginProvider || '').trim();
+    if (!provider) return false;
+    const channel = listChannels().find((item: any) => item.id === provider);
+    return !!channel && !channel.can_refresh;
+}
+
+function rescanOnlyResult(account: any): CredentialRefreshResult | null {
+    if (!isRescanOnlyAccount(account)) return null;
+    const channel = listChannels().find((item: any) => item.id === String(account.wxLoginProvider));
+    const error = `${channel.label}渠道是一次性票据，掉线后需重新扫码`;
+    store.addOrUpdateAccount({
+        id: String(account.id),
+        wxCredentialLastAttemptAt: Date.now(),
+        wxCredentialRefreshError: error,
+        wxCredentialNeedsRescan: true,
+    } as any);
+    return {
+        ok: false,
+        accountId: String(account.id),
+        accountName: String((account && (account.name || account.nick)) || account.id || ''),
+        error,
+        needsRescan: true,
+        kind: 'refresh_rejected',
+    };
 }
 
 /** 只要有长效凭证（loginBuffer 也能直接换 Code）就值得尝试刷新。 */
@@ -97,6 +130,8 @@ async function doRenewOAuthToken(accountId: unknown): Promise<CredentialRefreshR
     if (String(account.platform || '') !== 'wx') {
         return { ok: false, accountId: String(account.id), accountName, error: '仅微信账号支持授权续期' };
     }
+    const rescan = rescanOnlyResult(account);
+    if (rescan) return rescan;
     if (!hasWxCredential(account)) {
         const error = '账号缺少微信刷新凭证，请重新扫码登录';
         store.addOrUpdateAccount({
@@ -114,6 +149,7 @@ async function doRenewOAuthToken(accountId: unknown): Promise<CredentialRefreshR
             openid: account.wxid,
             refreshtoken: account.refreshtoken,
             accesstoken: account.accesstoken,
+            provider: account.wxLoginProvider,
         });
         // 只滚 token：loginBuffer 保持原样，等真需要 Code 时再按需换。
         store.addOrUpdateAccount({
@@ -162,6 +198,8 @@ async function doRefreshAccountCredential(accountId: unknown): Promise<Credentia
     if (String(account.platform || '') !== 'wx') {
         return { ok: false, accountId: String(account.id), accountName, error: '仅微信账号支持授权续期' };
     }
+    const rescan = rescanOnlyResult(account);
+    if (rescan) return rescan;
     if (!hasWxCredential(account)) {
         const error = '账号缺少微信刷新凭证，请重新扫码登录';
         store.addOrUpdateAccount({
@@ -180,6 +218,7 @@ async function doRefreshAccountCredential(accountId: unknown): Promise<Credentia
             openid: account.wxid,
             refreshtoken: account.refreshtoken,
             accesstoken: account.accesstoken,
+            provider: account.wxLoginProvider,
         });
         refreshed = credential;
         const code = await issueCodeFromLoginBuffer(credential.loginBuffer, account.id);
@@ -262,7 +301,6 @@ async function doEnsureFreshGameCode(accountId: unknown): Promise<CredentialRefr
     if (String(account.platform || '') !== 'wx') {
         return { ok: false, accountId: String(account.id), accountName, error: '仅微信账号支持自动换码' };
     }
-
     // 0) 外部取码服务优先：账号绑定了 ref 且服务已配置时，Code 由外部签发，
     //    本地不再需要 loginBuffer / refreshtoken。
     if (hasExternalCodeSource(account)) {
@@ -293,6 +331,9 @@ async function doEnsureFreshGameCode(accountId: unknown): Promise<CredentialRefr
         }
     }
 
+    // 一次性票据渠道（雷电）没有刷新端点：直接判需要重扫，别拿过期票据反复换码。
+    const rescan = rescanOnlyResult(account);
+    if (rescan) return rescan;
     const loginBuffer = String(account.loginBuffer || '').trim();
     const refreshToken = String(account.refreshtoken || '').trim();
     if (!loginBuffer && !refreshToken) {
@@ -389,6 +430,7 @@ module.exports = {
     TARGET_APP_ID,
     hasWxCredential,
     hasRenewableCredential,
+    isRescanOnlyAccount,
     issueCodeFromLoginBuffer,
     refreshAccountCredential,
     renewOAuthToken,

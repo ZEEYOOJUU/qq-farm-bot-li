@@ -19,6 +19,13 @@ export interface Account {
     loginBuffer?: string;
     /** 外部取码服务（YYB-Go-Enhanced）里的账号 ref：数字 ID 或 OpenID。 */
     yybRef?: string;
+    /**
+     * 扫码登录渠道 id（gameassist / ldplayer / appstore）。
+     * 决定续期时走哪个刷新端点；历史账号字段缺省，按应用宝凭据兼容处理。
+     */
+    wxLoginProvider?: string;
+    /** 扫码会话注册的 32 位 guid（应用宝渠道随凭据留痕；旧账号无此字段）。 */
+    wxLoginGuid?: string;
     expires_in?: number;
     expires_at?: number;
     wxCredentialRefreshedAt?: number;
